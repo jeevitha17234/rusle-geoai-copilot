@@ -1,0 +1,600 @@
+// Load necessary datasets
+var aoi1 = ee.FeatureCollection('users/balaramanjeevitha/Cauvery');
+var modis = ee.ImageCollection("MODIS/061/MCD12Q1");
+var basin = ee.FeatureCollection("WWF/HydroSHEDS/v1/Basins/hybas_12");
+var soil = ee.Image("OpenLandMap/SOL/SOL_TEXTURE-CLASS_USDA-TT_M/v02");
+var s2 = ee.ImageCollection("COPERNICUS/S2");
+var DEM = ee.Image("USGS/SRTMGL1_003");
+var CHIRPS = ee.ImageCollection("UCSB-CHG/CHIRPS/PENTAD");
+
+var mainID= 4120028760
+var main=basin.filter(ee.Filter.eq('MAIN_BAS', mainID)) 
+var aoi=main;
+print('No of Subbasins:', main.size());
+
+// Define the date range for filtering
+var date1 = '2022-01-01';
+var date2 = '2022-12-31';
+
+// Center the map on AOI and add AOI layer
+Map.addLayer(aoi, {}, 'AOI');
+Map.centerObject(aoi);
+
+// Clip and process datasets to AOI
+var CHIRPS_clipped = CHIRPS.filterDate(date1, date2).select('precipitation').sum().clip(aoi);
+var soil_clipped = soil.select('b0').clip(aoi);  
+print('Soil clipped b0 band:', soil_clipped); 
+var DEM_clipped = DEM.select('elevation').clip(aoi);
+var s2_clipped = s2.filterDate(date1, date2).median().clip(aoi);
+var modis_clipped = modis.filterDate(date1, date2).select('LC_Type1').first().clip(aoi);
+
+// Add CHIRPS (rainfall) layer
+Map.addLayer(CHIRPS_clipped, {}, 'Total Rainfall');
+
+// Calculate R Factor (rainfall erosivity factor)
+var R = CHIRPS_clipped.multiply(0.363).add(79).rename('R');
+Map.addLayer(R, {min: 300, max: 900, palette: ['0e86ff', '14141b', '397EAA', '5c7c6d', 'B4D8E7']}, 'R Factor Map');
+
+// Define soil types and palette
+var soilTypes = {
+  0: 'Cl', 1: 'SiCl', 2: 'SaCl', 3: 'ClLo', 4: 'SiClLo', 5: 'SaClLo',
+  6: 'Lo', 7: 'SiLo', 8: 'SaLo', 9: 'Si', 10: 'LoSa', 11: 'Sa'
+};
+var soilPalette = ['d5c36b', 'b96947', '9d3706', 'ae868f', 'f86714', 
+                   '46d143', '368f20', '3e5a14', 'ffd557', 'fff72e', 
+                   'ff5a9d', 'ff005b'];
+
+// Visualize the soil map
+Map.addLayer(soil_clipped, {min: 0, max: 11, palette: soilPalette}, 'Soil Map');
+
+// Create legend for soil types
+var legend = ui.Panel({style: {position: 'bottom-right', padding: '8px 15px'}});
+legend.add(ui.Label({value: 'Soil Types', style: {fontWeight: 'bold', fontSize: '14px'}}));
+
+Object.keys(soilTypes).forEach(function(key) {
+  var colorBox = ui.Label('', {backgroundColor: '#' + soilPalette[key], padding: '8px', margin: '0 0 4px 0'});
+  var description = ui.Label(soilTypes[key], {margin: '0 0 4px 6px'});
+  legend.add(ui.Panel([colorBox, description], ui.Panel.Layout.Flow('horizontal')));
+});
+Map.add(legend);
+
+// Soil erodibility (K factor)
+var soil_for_K = soil_clipped.rename('soil');
+Map.addLayer(soil_for_K, {min: 0, max: 100, palette: ['edb03c', '14141b', '101b09', 'F1F1F1']}, 'Soil Texture');
+
+var K = soil_for_K.expression(
+    "(b('soil') > 11) ? 0.04 : " +   
+    "(b('soil') > 10) ? 0.07 : " +  
+    "(b('soil') > 6) ? 0.14 : " +     
+    "(b('soil') > 5) ? 0.10 : " +     
+    "(b('soil') > 3) ? 0.14 : " +     
+    "(b('soil') > 2) ? 0.09 : " +     
+    "(b('soil') > 0) ? 0.18 : " +     
+    "0"
+).rename('K').clip(aoi);
+
+var palette = ['#FF5733', '#FFC300', '#DAF7A6', '#33FF57', '#3357FF', '#900C3F', '#C70039', '#5A5A5A', '#FFA07A', '#7FFF00', '#ADFF2F', '#FF6347'];
+Map.addLayer(K, {min: 0, max: 0.05, palette: palette}, 'K Factor Map');
+
+var elevation = DEM_clipped.select('elevation'); 
+var slope1 = ee.Terrain.slope(elevation).clip(aoi);
+var slope = slope1.divide(180).multiply(Math.PI).tan().multiply(100);
+Map.addLayer(slope, {min: 0, max: 15, palette: ['CE7E45', 'DF923D', 'F18555', 'FCD163', '0c0e01']}, 'Slope (%)'); 
+// Reclassify the slope based on given criteria
+var reclassifiedSlope = slope.where(slope.lt(1), 0.2)  // slope < 1
+                                .where(slope.gte(1).and(slope.lt(3)), 0.3)  // slope 1-3
+                                .where(slope.gte(3).and(slope.lt(5)), 0.4)  // slope 3-5
+                                .where(slope.gte(5), 0.5);  // slope > 5
+
+// Add the reclassified slope layer to the map
+Map.addLayer(reclassifiedSlope, {min: 0, max: 0.5, palette: ['blue', 'green', 'yellow', 'orange', 'red']}, 'Reclassified Slope');
+
+
+
+var LS1 = slope.multiply(0.045).add(0.065).add(slope.multiply(slope).multiply(0.0065));
+
+var dataset = ee.Image('WWF/HydroSHEDS/15ACC');
+var flowAccumulation = dataset.select('b1').clip(aoi);
+
+// Visualization parameters for flow accumulation
+var flowAccumulationVis = {
+  min: 0.0,
+  max: 500.0,
+  palette: [
+    '000000', '023858', '006837', '1a9850', '66bd63', 'a6d96a', 'd9ef8b',
+    'ffffbf', 'fee08b', 'fdae61', 'f46d43', 'd73027'
+  ],
+};
+
+
+Map.addLayer(flowAccumulation, flowAccumulationVis, 'Flow Accumulation');
+var LS2 = ee.Image(flowAccumulation).multiply(463.83).divide(22.13).pow(ee.Image(reclassifiedSlope));
+
+// Add LS1 and LS2 layers to the map for visualization
+Map.addLayer(LS1, {min: 0, max: 90, palette: ['f99006', 'fef301', 'F18555', 'FCD163', '363a04']}, 'LS Factor Map');
+Map.addLayer(LS2, {min: 0, max: 1000, palette: ['blue', 'cyan', 'green', 'yellow', 'red']}, 'LS2 Map');
+var LS=LS1.multiply(LS2)
+Map.addLayer(LS, {min: 0, max: 2000, palette: ['purple', 'pink', 'orange', 'yellow', 'green']}, 'Final LS Map');
+
+var image_ndvi = s2_clipped.normalizedDifference(['B8', 'B4']).rename("NDVI");
+Map.addLayer(image_ndvi, {
+    min: 0,
+    max: 0.85,
+    palette: ['FCD163', '40bc18', 'F1B555', '020700', 'FF0000'] 
+}, 'NDVI');
+
+
+var alpha = ee.Number(-2);
+var beta = ee.Number(1);
+var C1 = image_ndvi.multiply(alpha);
+var oneImage = ee.Image(1).clip(aoi);
+var C2 = oneImage.subtract(image_ndvi);
+var C3 = C1.divide(C2).rename('C3');
+var C4 = C3.exp();
+
+// Calculate maximum and minimum C4 values within the area of interest
+var maxC4 = C4.reduceRegion({
+  geometry: aoi,
+  reducer: ee.Reducer.max(),
+  scale: 3000,
+  maxPixels: 10000000
+});
+
+var C5 = maxC4.toImage().clip(aoi);
+var minC4 = C4.reduceRegion({
+  geometry: aoi,
+  reducer: ee.Reducer.min(),
+  scale: 3000,
+  maxPixels: 10000000
+});
+
+var C6 = minC4.toImage().clip(aoi);
+var C7 = C4.subtract(C6); 
+var C8 = C5.subtract(C6);
+var C = C7.divide(C8).rename('C');
+
+Map.addLayer(C, {min: 0, max: 1, palette: ['CE7E45', 'DF923D', 'F18555', 'FCD163', '998718']}, 'C Factor Map');
+
+// Process MODIS land cover data
+var lulc = modis_clipped.rename('lulc');
+var igbpLandCoverVis = {
+  min: 1.0,
+  max: 17.0,
+  palette: [
+    '05450a', // 1: Evergreen Needleleaf Forests
+    '086a10', // 2: Evergreen Broadleaf Forests
+    '54a708', // 3: Deciduous Needleleaf Forests
+    '78d203', // 4: Deciduous Broadleaf Forests
+    '009900', // 5: Mixed Forests
+    'c6b044', // 6: Closed Shrublands
+    'dcd159', // 7: Open Shrublands
+    'dade48', // 8: Woody Savannas
+    'fbff13', // 9: Savannas
+    'b6ff05', // 10: Grasslands
+    '27ff87', // 11: Permanent Wetlands
+    'c24f44', // 12: Croplands
+    'a5a5a5', // 13: Urban and Built-up Lands
+    'ff6d4c', // 14: Cropland/Natural Vegetation Mosaics
+    '69fff8', // 15: Permanent Snow and Ice
+    'f9ffa4', // 16: Barren
+    '1c0dff'  // 17: Water Bodies
+  ],
+};
+
+// Add the LULC layer to the map
+Map.addLayer(lulc, igbpLandCoverVis, 'Land Use/Land Cover (LULC)');
+
+// Print class names and corresponding colors to the console
+var classNames = {
+  1: 'Evergreen Needleleaf Forests',
+  2: 'Evergreen Broadleaf Forests',
+  3: 'Deciduous Needleleaf Forests',
+  4: 'Deciduous Broadleaf Forests',
+  5: 'Mixed Forests',
+  6: 'Closed Shrublands',
+  7: 'Open Shrublands',
+  8: 'Woody Savannas',
+  9: 'Savannas',
+  10: 'Grasslands',
+  11: 'Permanent Wetlands',
+  12: 'Croplands',
+  13: 'Urban and Built-up Lands',
+  14: 'Cropland/Natural Vegetation Mosaics',
+  15: 'Permanent Snow and Ice',
+  16: 'Barren',
+  17: 'Water Bodies'
+};
+
+// Loop through class names to print them with colors
+for (var id in classNames) {
+  var color = igbpLandCoverVis.palette[id - 1]; // Get color from the palette
+  print(id + ': ' + classNames[id] + ' (' + color + ')');
+}
+
+// Print the LULC image object for further inspection
+print(lulc);
+
+// Add slope as a band to the land use/land cover (lulc) image
+var lulc_slope = lulc.addBands(slope);
+
+// Calculate P Factor based on LULC and slope
+var P = lulc_slope.expression(
+  "(b('lulc') < 11) ? 0.8" +
+  ": (b('lulc') == 11) ? 1" +
+  ": (b('lulc') == 13) ? 1" +
+  ": (b('lulc') > 14) ? 1" +
+  ": (b('slope') < 2 && (b('lulc') == 12 || b('lulc') == 14)) ? 0.6" +
+  ": (b('slope') < 5 && (b('lulc') == 12 || b('lulc') == 14)) ? 0.5" +
+  ": (b('slope') < 8 && (b('lulc') == 12 || b('lulc') == 14)) ? 0.5" +
+  ": (b('slope') < 12 && (b('lulc') == 12 || b('lulc') == 14)) ? 0.6" +
+  ": (b('slope') < 16 && (b('lulc') == 12 || b('lulc') == 14)) ? 0.7" +
+  ": (b('slope') < 20 && (b('lulc') == 12 || b('lulc') == 14)) ? 0.8" +
+  ": (b('slope') > 20 && (b('lulc') == 12 || b('lulc') == 14)) ? 0.9" +
+  ": 1"
+).rename('P').clip(aoi);
+
+// Add P Factor layer to the map
+Map.addLayer(P, {}, 'P Factor');
+
+// Calculate area for each land cover class
+var calculateArea = function(lulcImage) {
+  // Get unique class values
+  var classValues = ee.List.sequence(1, 17);
+  
+  // Define pixel area (in square meters) for MODIS data (500 m resolution)
+  var pixelArea = 500 * 500; // 250,000 m²
+
+  // Calculate the area for each class
+  var areas = classValues.map(function(classId) {
+    var classMask = lulcImage.eq(ee.Image.constant(classId)); // Create a mask for the class
+    var area = classMask.multiply(pixelArea).reduceRegion({
+      reducer: ee.Reducer.sum(),
+      geometry: aoi,
+      scale: 500, // Scale to match MODIS resolution
+      maxPixels: 1e13
+    });
+    return ee.Feature(null, {
+      'classId': classId,
+      'area': area.get('lulc') // Get the area for this class
+    });
+  });
+
+  return ee.FeatureCollection(areas);
+};
+
+
+// Calculate the areas for each class in the LULC image
+var areaResults = calculateArea(lulc);
+
+// Print the area results
+print('Area of each LULC class:', areaResults);
+
+// Optional: Export the results to a CSV file
+Export.table.toDrive({
+  collection: areaResults,
+  description: 'LULC_Area_Results',
+  fileFormat: 'CSV'
+});
+
+// Estimate Soil Depletion
+var Soil_Depletion = R.multiply(K).multiply(LS).multiply(C).multiply(P).rename("Soil Depletion");
+
+// Define color palette for Soil Depletion
+var style = ['edb03c', 'ff7e33', 'ff6106', '662500', 'ff0606'];
+
+// Add Soil Depletion layer to the map
+Map.addLayer(Soil_Depletion, {min: 0, max: 10, palette: style}, 'Soil Depletion');
+
+
+var SD_class = Soil_Depletion.expression(
+  "(b('Soil Depletion') < 5) ? 1" +
+  " : (b('Soil Depletion') < 10) ? 2" +
+  " : (b('Soil Depletion') < 20) ? 3" +
+  " : (b('Soil Depletion') < 40) ? 4" +
+  " : 5"
+).rename('SD_class').clip(aoi);
+
+Map.addLayer(SD_class, {min: 1, max: 5, palette: style}, 'Soil Depletion Class');
+
+
+var SD_mean = Soil_Depletion.reduceRegion({
+geometry: aoi,
+reducer: ee.Reducer.mean(),
+scale: 1000,
+maxPixels: 1e13
+});
+print("Mean Soil Depletion", SD_mean.get("Soil Depletion"));
+
+
+// Add reducer output to the Features in the collection.
+var maineMeansFeatures = Soil_Depletion.reduceRegions({
+  collection: aoi,
+  reducer: ee.Reducer.mean(),
+  scale: 1000,
+});
+print("Mean Soil Depletion of Each Subbasin", maineMeansFeatures);
+
+// Create an image with pixel area and the SD_class bands
+var areaImage = ee.Image.pixelArea().addBands(SD_class);
+
+// Calculate the sum of the area for each class
+var areas = areaImage.reduceRegion({
+  reducer: ee.Reducer.sum().group({
+    groupField: 1,
+    groupName: 'class'
+  }),
+  geometry: aoi.geometry(),
+  scale: 1000,
+  maxPixels: 1e13
+});
+
+print("Area by Soil Depletion Class", areas);
+// Get the list of class areas from the grouped reducer result
+var classAreas = ee.List(areas.get('groups'));
+
+// Extract class numbers from the list of areas
+var className = classAreas.map(function(item) {
+  var areaDict = ee.Dictionary(item);
+  var classNumber = ee.Number(areaDict.get('class')).format();
+  return classNumber;
+});
+
+print("Class Names", className);
+
+
+// Extract and calculate areas from classAreas
+var Area = classAreas.map(function(item) {
+  var areaDict = ee.Dictionary(item);
+  var area = ee.Number(areaDict.get('sum')).divide(1e6).round(); // Convert area to square kilometers (from square meters)
+  return ee.List(area); // Return the calculated area
+});
+
+// Define hazard classification based on area
+var className2 = ee.List([
+  "Minor (10 ha)",
+  "Normal (10 to 20 ha)",
+  "Significant (20 to 30 ha)",
+  "Alarming (30 to 40 ha)",
+  "Hazardous (40+ ha)"
+]);
+
+// Create and display a pie chart using the calculated area and class names
+print(ui.Chart.array.values(Area, 0, className2)
+  .setChartType('PieChart')
+  .setOptions({
+    title: 'Soil Depletion',
+    colors: style,  // Ensure 'style' is defined earlier in your script
+    pieSliceText: 'value',  // Display values in the pie slices
+    sliceVisibilityThreshold: 0.02,  // Minimum slice size to show
+    fontSize: 14,
+  })
+);
+
+
+
+var calculateClassArea = function (feature) {
+  var areas = ee.Image.pixelArea().addBands(SD_class)
+    .reduceRegion({
+      reducer: ee.Reducer.sum().group({
+        groupField: 1,
+        groupName: 'class'
+      }),
+      geometry: feature.geometry(),
+      scale: 500,
+      maxPixels: 1e13
+    });
+
+  return areas;
+};
+
+// Get the list of class areas from the grouped reducer result
+var classAreas = ee.List(areas.get('groups'));
+
+// Map over the classAreas list to extract class number and area
+var classArealists = classAreas.map(function(item) {
+  var areaDict = ee.Dictionary(item);
+  var classNumber = ee.Number(areaDict.get('class')).format(); 
+  var area = ee.Number(areaDict.get('sum')).round(); 
+  return ee.List([classNumber, area]); 
+});
+
+
+// Function to calculate class areas and prepare features for export
+var calculateAreasAndExport = function(feature) {
+  // Flatten the class area lists into a single dictionary
+  var result = ee.Dictionary(classArealists.flatten());
+  var district = feature.get('aoi');
+
+  // Return a feature with the geometry and added district property
+  var featureWithDistrict = ee.Feature(
+    feature.geometry(),
+    result.set('district', district)
+  );
+
+  return featureWithDistrict;
+};
+
+// Calculate area for each district and create a list
+var districtAreas = aoi.map(calculateClassArea);
+var classes = ee.List.sequence(1, 5);
+var outputFields = ee.List(['district']).cat(classes);
+
+// Export the district areas to Google Drive as a CSV file
+Export.table.toDrive({
+  collection: districtAreas,  // The collection to export
+  description: 'subbasinArea', // Description of the export task
+  fileNamePrefix: 'subbasinArea', // Prefix for the exported file name
+  folder:'RSLAB',
+  fileFormat: 'CSV', // File format for the export
+  selectors: outputFields // Fields to include in the export
+});
+
+// Legend Panel
+// Set position of the legend panel
+var legend = ui.Panel({
+  style: {
+    position: 'bottom-left',
+    padding: '8px 15px' // Padding for the legend panel
+  }
+});
+
+// Create and style legend title
+var legendTitle = ui.Label({
+  value: 'Soil Depletion (tons per hectare per year)',
+  style: {
+    fontWeight: 'bold',
+    fontSize: '18px',
+    margin: '0 4px 0', // Adjusted margins
+    padding: '0' // No padding
+  }
+});
+
+// Add the title to the panel
+legend.add(legendTitle);
+
+// Function to create a legend row
+var makeRow = function(color, name) {
+  var colorBox = ui.Label({
+    style: {
+      backgroundColor: '#' + color, // Set the background color
+      padding: '10px', // Padding for the color box
+      margin: '0 0 4px 0' // Margin below the color box
+    }
+  });
+
+  // Create a label with the description text
+  var description = ui.Label({
+    value: name,
+    style: {
+      margin: '0 0 4px 6px' // Margin for the description label
+    }
+  });
+
+  // Return a panel that contains both the color box and the description
+  return ui.Panel({
+    widgets: [colorBox, description],
+    layout: ui.Panel.Layout.Flow('horizontal') // Arrange them horizontally
+  });
+};
+
+// Define the color palette and legend names
+var palette = style; // Assuming 'style' is defined earlier in your code
+var names = [
+  "Minor (10ha)", 
+  "Normal (10 to 20ha)", 
+  "Significant (20 to 30ha)", 
+  "Alarming (30 to 40ha)", 
+  "Hazardous (Above 40ha)"
+];
+
+// Add legend rows to the legend panel
+for (var i = 0; i < 5; i++) {
+  legend.add(makeRow(palette[i], names[i])); // Add each row to the legend
+}
+
+// Add the legend to the map
+Map.add(legend); 
+
+// Create a title label for the map
+var titleLabel = ui.Label({
+  style: {
+    fontWeight: 'bold',
+    fontSize: '20px',
+    margin: '0',
+    padding: '0',
+    textAlign: 'left' // Align text to the left
+  }
+});
+
+// Create a panel to hold the title
+var titlePanel = ui.Panel({
+  widgets: [titleLabel],
+  style: {
+    position: 'bottom-right', // Position of the title panel
+    backgroundColor: 'Orange', // Background color of the title panel
+    padding: '8px', // Padding for the title panel
+    border: '1px solid #ccc' // Border for the title panel
+  }
+});
+
+// Add the title panel to the map
+Map.add(titlePanel);
+
+// Export the final Soil Depletion map
+Export.image.toDrive({
+  image: Soil_Depletion,
+  description: 'Soil_Depletion_Cauvery',
+  scale: 30,
+  region: aoi,
+  maxPixels: 1e13
+});
+
+
+var factors = R.addBands(K)
+  .addBands(LS.rename('LS'))
+  .addBands(C)
+  .addBands(P)
+  .addBands(Soil_Depletion.rename('A'))
+  .addBands(SD_class.rename('A_class'))
+  .toFloat();
+
+Export.image.toDrive({
+  image: factors,
+  description: 'RUSLE_Factors_Cauvery_2022',
+  fileNamePrefix: 'rusle_factors_2022',
+  scale: 100,              // pick ONE consistent scale for all
+  region: aoi,
+  maxPixels: 1e13
+});
+
+
+var bandsForStats = factors.select(['R','K','LS','C','P','A','A_class']);
+
+var subbasinStats = bandsForStats.reduceRegions({
+  collection: aoi,
+  reducer: ee.Reducer.mean()
+    .combine(ee.Reducer.max(), '', true)
+    .combine(ee.Reducer.min(), '', true),
+  scale: 100,
+});
+
+Export.table.toDrive({
+  collection: subbasinStats,
+  description: 'RUSLE_SubbasinStats_2022',
+  fileNamePrefix: 'subbasin_stats_2022',
+  fileFormat: 'CSV'
+});
+
+var hotspots = Soil_Depletion.gt(40).selfMask();
+
+var hotspotsVec = hotspots.reduceToVectors({
+  geometry: aoi,
+  scale: 100,
+  geometryType: 'polygon',
+  reducer: ee.Reducer.countEvery(),
+  maxPixels: 1e13
+});
+
+Export.table.toDrive({
+  collection: hotspotsVec,
+  description: 'RUSLE_Hotspots_2022',
+  fileNamePrefix: 'hotspots_2022',
+  fileFormat: 'GeoJSON'
+});
+
+var meta = ee.Feature(null, {
+  basin_main_id: mainID,
+  date_start: date1,
+  date_end: date2,
+  scale: 100,
+  datasets: 'CHIRPS,PENTAD | OpenLandMap Soil Texture | SRTM | Sentinel-2 | MODIS MCD12Q1 | HydroSHEDS 15ACC',
+  formulas: 'R=0.363*P+79; A=R*K*LS*C*P'
+});
+
+Export.table.toDrive({
+  collection: ee.FeatureCollection([meta]),
+  description: 'RUSLE_RunMeta_2022',
+  fileNamePrefix: 'run_metadata_2022',
+  fileFormat: 'CSV'
+});
+

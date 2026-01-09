@@ -1,0 +1,2 @@
+system:index,factors,qa_notes,summary,.geo
+0,"R(CHIRPS), K(OpenLandMap), LS(SRTM+HydroSHEDS), C(S2 NDVI), P(MODIS LULC)","Sentinel-2 band selection fixed (B4,B8). Keep scale consistent; watch LS outliers; hotspots exported as raster due to vector size limits.",RUSLE soil erosion model for Cauvery basin (2022). A=R*K*LS*C*P.,"{""type"":""MultiPoint"",""coordinates"":[]}"

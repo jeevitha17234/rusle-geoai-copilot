@@ -1,0 +1,2 @@
+system:index,class_area,factors_tif,hotspots_raster,llm_context,run_id,subbasin_stats,.geo
+0,subbasin_class_area_2022.csv,rusle_factors_2022.tif,hotspots_2022_raster.tif,llm_knowledge_pack_2022.csv,cauvery_2022,subbasin_stats_2022.csv,"{""type"":""MultiPoint"",""coordinates"":[]}"
